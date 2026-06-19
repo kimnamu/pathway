@@ -795,6 +795,9 @@ class BedrockChat(BaseChat):
         max_tokens: Maximum number of tokens to generate. Defaults to ``1024``.
         temperature: Sampling temperature (``0.0`` to ``1.0``).
         top_p: Top-p sampling parameter.
+        top_k: Top-k sampling parameter. Not part of the Converse base inference
+            configuration; it is forwarded via ``additionalModelRequestFields`` and is
+            only honored by models that support it (e.g. Anthropic Claude).
         stop_sequences: List of sequences that will stop generation.
 
     Example:
@@ -964,6 +967,13 @@ class BedrockChat(BaseChat):
         if "stop_sequences" in kwargs:
             inference_config["stopSequences"] = kwargs.pop("stop_sequences")
 
+        # ``top_k`` is not part of the Converse base ``inferenceConfig``. For the
+        # models that support it (e.g. Anthropic Claude) it must be forwarded via
+        # ``additionalModelRequestFields``, as shown in the AWS Converse API reference.
+        additional_model_request_fields = {}
+        if "top_k" in kwargs:
+            additional_model_request_fields["top_k"] = kwargs.pop("top_k")
+
         async with self._session.client("bedrock-runtime") as client:
             converse_kwargs = {
                 "modelId": model_id,
@@ -973,6 +983,11 @@ class BedrockChat(BaseChat):
 
             if system_prompts:
                 converse_kwargs["system"] = system_prompts
+
+            if additional_model_request_fields:
+                converse_kwargs["additionalModelRequestFields"] = (
+                    additional_model_request_fields
+                )
 
             response = await client.converse(**converse_kwargs)
 

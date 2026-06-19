@@ -183,7 +183,7 @@ def test_bedrock_empty_init_kwargs():
     assert llm.model is None
 
 
-BEDROCK_VALID_ARGS = ["max_tokens", "temperature", "top_p", "stop_sequences"]
+BEDROCK_VALID_ARGS = ["max_tokens", "temperature", "top_p", "top_k", "stop_sequences"]
 BEDROCK_INVALID_ARGS = ["made_up_arg", "logit_bias"]
 
 
@@ -197,3 +197,53 @@ def test_bedrock_call_args(model_id, call_arg):
 
     # BedrockChat always returns based on supported_args, model_id doesn't affect it
     assert llm._accepts_call_arg(call_arg) is (call_arg in BEDROCK_VALID_ARGS)
+
+
+def _run_bedrock_converse_and_capture(call_kwargs: dict) -> dict:
+    """Invoke ``BedrockChat.__wrapped__`` with a fake bedrock-runtime client and
+    return the kwargs that were passed to ``client.converse``. No AWS credentials or
+    network access are required."""
+    import asyncio
+
+    captured: dict = {}
+
+    class _FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def converse(self, **kwargs):
+            captured.update(kwargs)
+            return {"output": {"message": {"content": [{"text": "ok"}]}}}
+
+    class _FakeSession:
+        def client(self, service_name):
+            assert service_name == "bedrock-runtime"
+            return _FakeClient()
+
+    llm = llms.BedrockChat(
+        model_id="anthropic.claude-3-sonnet-20240229-v1:0", region_name="us-east-1"
+    )
+    llm._session = _FakeSession()
+
+    messages = [{"role": "user", "content": "hi"}]
+    asyncio.run(llm.__wrapped__(messages, **call_kwargs))
+    return captured
+
+
+def test_bedrock_top_k_forwarded_to_additional_model_request_fields():
+    captured = _run_bedrock_converse_and_capture({"top_k": 200})
+
+    # ``top_k`` is not a Converse base inference parameter, so it must be forwarded
+    # via ``additionalModelRequestFields`` rather than ``inferenceConfig``.
+    assert captured["additionalModelRequestFields"] == {"top_k": 200}
+    assert "top_k" not in captured["inferenceConfig"]
+
+
+def test_bedrock_top_k_absent_when_not_requested():
+    captured = _run_bedrock_converse_and_capture({"temperature": 0.5})
+
+    assert "additionalModelRequestFields" not in captured
+    assert captured["inferenceConfig"]["temperature"] == 0.5
